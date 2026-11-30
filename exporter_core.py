@@ -360,7 +360,7 @@ def _cleanup_sensitive_workdir(workdir: Path, progress=None):
     # 尽力删除一次性工作目录，不用清理错误覆盖原始导出结果。
     workdir = Path(workdir)
 
-    # Python 3.11+ 的 sqlite3.Connection 通过 lru_cache 语句缓存引用自身，
+    # 在 CPython 3.13.13 上实测：sqlite3.Connection 通过 lru_cache 语句缓存引用自身，
     # 未显式 close() 的连接处在循环引用中，只有循环 GC 才会真正关闭文件句柄。
     # 上游 WeChatDB.get_self_info()（wechatauto-replica 1.2.4.4）打开 contact.db
     # 后没有关闭；在 Windows 上，这个仍打开的解密库会让 rmtree 失败，

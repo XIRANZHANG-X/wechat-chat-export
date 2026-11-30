@@ -26,6 +26,20 @@ from pathlib import Path
 REPO = (Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]).resolve()
 HERE = Path(__file__).resolve().parent
 PRIVATE = HERE / "private"
+# 回归对照的基线：本改动之前的 main。不能用 HEAD，否则提交后会变成自己和自己比。
+BASELINE = os.environ.get("REAL_ENV_BASELINE", "2c49469")
+_base = subprocess.run(
+    ["git", "-C", str(REPO), "rev-parse", "--verify", "--short", BASELINE + "^{commit}"],
+    capture_output=True, text=True,
+)
+if _base.returncode != 0:
+    sys.exit(f"找不到基线提交 {BASELINE}，请先 git fetch（浅克隆需 --unshallow）。")
+_diff = subprocess.run(
+    ["git", "-C", str(REPO), "diff", "--quiet", BASELINE, "--", "exporter_core.py"])
+if _diff.returncode == 0:
+    sys.exit("基线与待测的 exporter_core.py 完全相同，回归对照没有意义，已停止。")
+if _diff.returncode != 1:
+    sys.exit("无法比较基线与待测代码。")
 sys.path.insert(0, str(REPO))
 
 import exporter_core as core  # noqa: E402
@@ -200,9 +214,13 @@ report["environment"] = {
         ["tasklist", "/FI", "IMAGENAME eq Weixin.exe"], capture_output=True, text=True,
         encoding="gbk", errors="ignore",
     ).stdout.count("Weixin.exe")),
-    "base_commit": subprocess.run(
+    "base_commit": _base.stdout.strip(),
+    "tested_commit": subprocess.run(
         ["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
     ).stdout.strip(),
+    "tested_code_uncommitted_changes": subprocess.run(
+        ["git", "-C", str(REPO), "diff", "--quiet", "HEAD", "--", "*.py", ":!tools"],
+    ).returncode != 0,
 }
 print(report["environment"])
 if PRIVATE.exists():
@@ -228,9 +246,9 @@ try:
     check("list_chats 敏感缓存自动清理成功", listing["sensitive_cache_cleanup"])
     check("列表 username 唯一（同名联系人不会合并成一项）",
           len({c["username"] for c in chats}) == len(chats))
-    check("列表中显示名重复的会话仍各自独立",
-          True, duplicated_display_names=sum(
-              n - 1 for n in Counter(c["name"] for c in chats).values() if n > 1))
+    # 只是统计值，不计入通过数
+    report["list_chats"]["duplicated_display_names"] = sum(
+        n - 1 for n in Counter(c["name"] for c in chats).values() if n > 1)
     assert_no_sensitive_residue("列表读取后", baseline)
 
     # 选 24 小时内没有新消息的会话，避免新旧两次导出之间收到新消息导致回归对比误报
@@ -286,14 +304,21 @@ try:
     old_tree = PRIVATE / "main_tree"
     old_tree.mkdir()
     archive = PRIVATE / "main.tar"
-    subprocess.run(["git", "-C", str(REPO), "archive", "-o", str(archive), "HEAD"], check=True)
+    subprocess.run(["git", "-C", str(REPO), "archive", "-o", str(archive), BASELINE], check=True)
     with tarfile.open(archive) as tar:
         tar.extractall(old_tree, filter="data")
     archive.unlink()
+    if (old_tree / "time_ranges.py").exists():
+        raise RuntimeError("导出的基线包含本改动的代码，对照无效")
+    runs_before = set(sensitive_snapshot()["run_dirs"])
     proc = subprocess.run(
         [sys.executable, str(HERE / "old_runner.py"), str(old_tree), str(PRIVATE / "main_out"), *targets],
         capture_output=True, text=True, encoding="utf-8", cwd=str(HERE),
     )
+    # 先查残留再判断退出码，子进程异常退出时也不会漏检
+    child_residue = set(sensitive_snapshot()["run_dirs"]) - runs_before
+    check("main 对照子进程退出后没有残留 run-* 目录", not child_residue,
+          residual=len(child_residue))
     if proc.returncode != 0:
         raise RuntimeError("main 分支对照导出失败：\n" + proc.stderr[-3000:])
     old = json.loads(proc.stdout.strip().splitlines()[-1])
@@ -423,7 +448,7 @@ try:
               all(m["time"].startswith(day) for m in d["messages"] if m.get("media"))
               and len(files_on_disk) <= len(media_paths) + 0)
     else:
-        check("选中的会话没有图片消息，跳过附件筛选验证", True)
+        print("[SKIP] 选中的会话没有图片消息，跳过附件筛选验证")
     report["time_ranges_media"] = media_result
 
     # ============================================================ 4. 同名联系人
