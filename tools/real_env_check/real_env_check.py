@@ -444,9 +444,14 @@ try:
         }
         check("请求导出的图片数 == 该时间段内的图片消息数",
               stats["images_requested"] == exp_images, **media_result)
-        check("所有导出的附件都属于时间段内的消息（无越界附件）",
-              all(m["time"].startswith(day) for m in d["messages"] if m.get("media"))
-              and len(files_on_disk) <= len(media_paths) + 0)
+        if files_on_disk:
+            check("所有导出的附件都属于时间段内的消息（无越界附件）",
+                  all(m["time"].startswith(day) for m in d["messages"] if m.get("media"))
+                  and len(files_on_disk) <= len(media_paths))
+        else:
+            # 一张都没导出时（例如取不到图片密钥）等于没有验证，不能算通过
+            report.setdefault("skipped", []).append("无越界附件：本次没有导出任何图片文件")
+            print("[SKIP] 没有导出任何图片文件，无法验证越界附件")
     else:
         print("[SKIP] 选中的会话没有图片消息，跳过附件筛选验证")
     report["time_ranges_media"] = media_result
